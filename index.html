@@ -8,6 +8,17 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500;1,9..144,600&family=Caveat:wght@500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<!-- OneSignal: phone/browser push notifications. Create a free "Web Push" app at onesignal.com to get an App ID. -->
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+<script>
+  window.ONESIGNAL_APP_ID = "bfcc0937-c6fb-4804-840e-ac27af5b4ef7";
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  OneSignalDeferred.push(async function(OneSignal){
+    await OneSignal.init({ appId: window.ONESIGNAL_APP_ID });
+  });
+</script>
+
 <style>
   :root{
     --bg-1:#33101f; --bg-2:#1c0915; --bg-3:#42172a;
@@ -199,6 +210,12 @@
     color:#ffd9e3; font-size:13px; line-height:1.6; padding:14px 16px; border-radius:12px; }
   .config-banner code{ background:rgba(0,0,0,.25); padding:1px 5px; border-radius:4px; }
 
+  .bell-btn{ position:fixed; left:20px; bottom:calc(20px + env(safe-area-inset-bottom)); width:46px; height:46px;
+    border-radius:50%; border:1px solid var(--line); background:rgba(255,255,255,.06); color:var(--muted);
+    cursor:pointer; display:flex; align-items:center; justify-content:center; z-index:5; }
+  .bell-btn svg{ width:19px; height:19px; stroke:currentColor; }
+  .bell-btn.active{ background:rgba(255,93,143,.18); color:var(--accent-b); border-color:rgba(255,93,143,.4); }
+
   @media (prefers-reduced-motion: reduce){
     *{ animation:none !important; transition-duration:.001ms !important; }
     .ambient{ display:none; }
@@ -236,6 +253,10 @@
   <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
 </button>
 
+<button class="bell-btn" id="bellBtn" aria-label="Notification settings">
+  <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+</button>
+
 <div class="overlay" id="overlay"><div class="sheet" id="sheet"></div></div>
 
 <p class="footnote" style="position:relative;z-index:1;">made for the two of us — keeps growing as you add to it</p>
@@ -265,6 +286,13 @@ import {
 const NOT_CONFIGURED = firebaseConfig.apiKey.startsWith("PASTE_");
 let db = null;
 
+// ---------- OneSignal (push notifications) ----------
+const ONESIGNAL_APP_ID = window.ONESIGNAL_APP_ID || "";
+const ONESIGNAL_REST_API_KEY = "os_v2_app_x7gasn6g7neajbaovqt26w2o66pn6zcdri2ufxm7tbk4kswwyxaqzualgsxskkqqraamq2a2cucw6jfzbvgtgl6zobmkmvfpx4ysvvy";
+const NOTIF_NOT_CONFIGURED = !ONESIGNAL_APP_ID || ONESIGNAL_APP_ID.startsWith("PASTE_") || ONESIGNAL_REST_API_KEY.startsWith("PASTE_");
+let identity = localStorage.getItem('whoami'); // 'a' | 'b' | null — which person this device belongs to
+let notifsOn = localStorage.getItem('notifsOn') === '1';
+
 const ICONS = {
   spotify: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M7 9.8c3.2-1 7-1 10 1"/><path d="M7.6 13c2.6-.8 6-.7 8.5.6"/><path d="M8.2 16c2-.6 4.6-.6 6.6.4"/></svg>',
   pinterest: '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-7.4-7-12.2A7 7 0 0 1 19 8.8C19 13.6 12 21 12 21Z"/><circle cx="12" cy="9" r="2.6"/></svg>',
@@ -288,7 +316,7 @@ let authed = false;
 let filter = 'all';
 let editingId = null;
 let selCategory = 'spotify';
-let selAuthor = 'a';
+let selAuthor = identity || 'a';
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const $ = (s,el)=> (el||document).querySelector(s);
@@ -363,6 +391,7 @@ $('#enterBtn').onclick = () => {
   $('#splash').classList.add('leaving');
   $('#wrap').classList.add('show');
   setTimeout(()=>{ $('#splash').remove(); }, 650);
+  setTimeout(()=>{ if(!identity) openIdentitySheet(); }, 800);
 };
 
 // ---------- burst hearts on add ----------
@@ -387,9 +416,94 @@ function burstFromFab(){
   }
 }
 
+// ---------- identity + push notifications ----------
+function updateBell(){
+  $('#bellBtn').classList.toggle('active', notifsOn);
+}
+function openIdentitySheet(){
+  overlay.classList.add('open');
+  if(!identity){
+    sheet.innerHTML = `
+      <div class="sheet-head"><h3 class="sheet-title">quick thing</h3><button class="sheet-close" id="closeBtn">${CLOSE_ICON}</button></div>
+      <p style="font-size:13px;line-height:1.6;margin-top:0;">Which one of you is on this device? This just personalizes things and lets the other one know when you've added something.</p>
+      <div class="chooser" id="whoChooser"></div>`;
+    $('#closeBtn').onclick = closeModal;
+    const whoChooser = $('#whoChooser');
+    whoChooser.innerHTML = `
+      <button type="button" class="opt" data-w="a">${escapeHtml(config.names.a)}</button>
+      <button type="button" class="opt" data-w="b">${escapeHtml(config.names.b)}</button>`;
+    $$('.opt', whoChooser).forEach(btn => btn.onclick = () => {
+      identity = btn.dataset.w;
+      localStorage.setItem('whoami', identity);
+      selAuthor = identity;
+      if(!NOTIF_NOT_CONFIGURED && window.OneSignalDeferred){
+        OneSignalDeferred.push(async function(OneSignal){
+          try{ await OneSignal.User.addTag('role', identity); }catch(e){}
+        });
+      }
+      openNotifStep();
+    });
+    return;
+  }
+  openNotifStep();
+}
+function openNotifStep(){
+  const otherKey = identity==='a' ? 'b' : 'a';
+  const otherName = identity ? config.names[otherKey] : 'the other one';
+  sheet.innerHTML = `
+    <div class="sheet-head"><h3 class="sheet-title">notifications</h3><button class="sheet-close" id="closeBtn">${CLOSE_ICON}</button></div>
+    ${NOTIF_NOT_CONFIGURED ? `
+      <p style="font-size:13px;line-height:1.6;margin-top:0;">Notifications aren't set up yet on this site — the OneSignal keys need to be added to the code first.</p>
+      <button class="btn btn-ghost" id="closeBtn2">Close</button>
+    ` : `
+      <p style="font-size:13px;line-height:1.6;margin-top:0;">Get a ping on this device whenever ${escapeHtml(otherName)} pins something new.</p>
+      <button class="btn btn-primary" id="enableNotifBtn">${notifsOn ? '🔔 Notifications are on' : '🔔 Turn on notifications'}</button>
+      <p style="font-size:11px;text-align:center;margin-top:14px;color:#caa0ab;">On iPhone, this only works if the site is added to your Home Screen first (Share → Add to Home Screen).</p>
+    `}`;
+  $('#closeBtn').onclick = closeModal;
+  if(NOTIF_NOT_CONFIGURED){ $('#closeBtn2').onclick = closeModal; return; }
+  $('#enableNotifBtn').onclick = () => {
+    OneSignalDeferred.push(async function(OneSignal){
+      try{
+        await OneSignal.Notifications.requestPermission();
+        if(identity) await OneSignal.User.addTag('role', identity);
+        notifsOn = true;
+        localStorage.setItem('notifsOn', '1');
+        updateBell();
+        closeModal();
+      }catch(e){ alert("Couldn't enable notifications — your browser may have blocked the prompt."); }
+    });
+  };
+}
+$('#bellBtn').onclick = openIdentitySheet;
+updateBell();
+
+async function notifyPartner(authorRole, authorName, note){
+  if(NOTIF_NOT_CONFIGURED) return;
+  const otherRole = authorRole==='a' ? 'b' : 'a';
+  try{
+    await fetch('https://onesignal.com/api/v1/notifications', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json', 'Authorization':'Basic '+ONESIGNAL_REST_API_KEY },
+      body: JSON.stringify({
+        app_id: ONESIGNAL_APP_ID,
+        filters: [{ field:'tag', key:'role', relation:'=', value: otherRole }],
+        headings: { en: `${authorName} added something 💌` },
+        contents: { en: note.length>90 ? note.slice(0,87)+'…' : note }
+      })
+    });
+  }catch(e){ /* fail silently — don't block the save flow over a notification */ }
+}
+
 // ---------- firebase data layer ----------
 function showConfigBanner(){
   $('#configBanner').innerHTML = `<div class="config-banner">Hooked up but not connected yet — paste your Firebase project keys into <code>firebaseConfig</code> near the top of the script in <code>index.html</code> for saving to work.</div>`;
+}
+function maybeShowNotifBanner(){
+  if(NOTIF_NOT_CONFIGURED && !NOT_CONFIGURED){
+    const existing = $('#configBanner').innerHTML;
+    $('#configBanner').innerHTML = existing + `<div class="config-banner">Push notifications aren't wired up yet — add your OneSignal App ID and REST API key near the top of the script when you're ready for those.</div>`;
+  }
 }
 
 function startListeners(){
@@ -406,6 +520,7 @@ function startListeners(){
     $('#content').innerHTML = `<div class="status error">Couldn't connect to the database. Double-check the Firebase config values.</div>`;
     return;
   }
+  maybeShowNotifBanner();
 
   onSnapshot(doc(db,'config','shared'), snap => {
     if(snap.exists()){
@@ -577,8 +692,12 @@ function openForm(existing){
     if(!url){ errEl.textContent="That link doesn't look right."; return; }
     if(!note){ errEl.textContent='Add a little note.'; return; }
     let ok;
-    if(editingId) ok = await updateEntryDb(editingId, { url, note, category:selCategory, author:selAuthor });
-    else ok = await addEntryDb({ url, note, category:selCategory, author:selAuthor });
+    if(editingId){
+      ok = await updateEntryDb(editingId, { url, note, category:selCategory, author:selAuthor });
+    } else {
+      ok = await addEntryDb({ url, note, category:selCategory, author:selAuthor });
+      if(ok) notifyPartner(selAuthor, config.names[selAuthor], note);
+    }
     if(ok){ closeModal(); burstFromFab(); }
   };
 }
